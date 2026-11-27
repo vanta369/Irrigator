@@ -30,6 +30,10 @@ import {
 
 const STORAGE_KEY = "irrigator-dashboard-settings";
 const REFRESH_INTERVAL_MS = 30_000;
+const SENSOR_STALE_AFTER_MS = 30 * 60 * 1000;
+const DRY_THRESHOLD_PCT = 35;
+const WET_THRESHOLD_PCT = 60;
+const MIN_PUMP_BATTERY_V = 11.2;
 
 const EMPTY_SETTINGS = { channelId: "", readApiKey: "" };
 
@@ -74,6 +78,66 @@ function formatTime(value, options = {}) {
   return Number.isNaN(date.getTime())
     ? "Unknown time"
     : date.toLocaleString(undefined, options);
+}
+
+function formatAge(value) {
+  const timestamp = Date.parse(value || "");
+  if (!Number.isFinite(timestamp)) return "Update time unavailable";
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60_000));
+  if (minutes < 1) return "Updated just now";
+  if (minutes < 60) return `Updated ${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  return `Updated ${hours} hr${hours === 1 ? "" : "s"} ago`;
+}
+
+function getSystemStatus(latest) {
+  if (!latest) return null;
+
+  const timestamp = Date.parse(latest.timestamp || "");
+  if (!Number.isFinite(timestamp) || Date.now() - timestamp > SENSOR_STALE_AFTER_MS) {
+    return {
+      tone: "warning",
+      title: "Sensor data may be stale",
+      detail: "The latest ThingSpeak sample is over 30 minutes old or has no valid timestamp.",
+    };
+  }
+
+  const hasSensorValues = [
+    latest.moisture, latest.ph, latest.temperature, latest.humidity, latest.battery,
+  ].some((value) => value != null);
+  if (!hasSensorValues) {
+    return {
+      tone: "warning",
+      title: "Sensor readings unavailable",
+      detail: "The latest upload contains no valid sensor values. Check the probes and firmware logs.",
+    };
+  }
+  if (latest.battery != null && latest.battery < MIN_PUMP_BATTERY_V) {
+    return {
+      tone: "alert",
+      title: "Low battery — watering is inhibited",
+      detail: `Battery is below the firmware's ${MIN_PUMP_BATTERY_V.toFixed(1)} V pump cutoff.`,
+    };
+  }
+  if (latest.moisture != null && latest.moisture < DRY_THRESHOLD_PCT) {
+    return {
+      tone: "notice",
+      title: "Soil is below the dry threshold",
+      detail: "The controller may request watering; battery level, daily limits, and fault locks still apply.",
+    };
+  }
+  if (latest.moisture != null && latest.moisture >= WET_THRESHOLD_PCT) {
+    return {
+      tone: "good",
+      title: "Soil moisture target reached",
+      detail: `Moisture is at or above the ${WET_THRESHOLD_PCT}% wet threshold.`,
+    };
+  }
+  return {
+    tone: "good",
+    title: "System readings look normal",
+    detail: "The latest sample is fresh and no watering threshold is currently indicated.",
+  };
 }
 
 function MetricCard({ icon: Icon, label, value, unit, detail, tone = "mint" }) {
@@ -251,6 +315,7 @@ function App() {
     (total, feed) => total + (feed.pumpSeconds || 0), 0,
   );
   const isConnected = status === "ready" || status === "refreshing";
+  const systemStatus = getSystemStatus(latest);
 
   return (
     <main className="app-shell">
@@ -326,6 +391,17 @@ function App() {
         </div>
       </section>
 
+      {systemStatus && (
+        <section className={`system-status status-${systemStatus.tone}`} role="status">
+          <span className="system-status-icon"><Activity size={18} /></span>
+          <div className="system-status-copy">
+            <strong>{systemStatus.title}</strong>
+            <p>{systemStatus.detail}</p>
+          </div>
+          <span className="system-status-age"><Clock3 size={13} />{formatAge(latest.timestamp)}</span>
+        </section>
+      )}
+
       <section className="metrics-grid" aria-label="Latest sensor readings">
         <MetricCard icon={Droplets} label="Soil moisture" value={formatNumber(latest?.moisture)} unit="%" detail="Root-zone hydration" />
         <MetricCard icon={Activity} label="Soil pH" value={formatNumber(latest?.ph, 2)} unit="" detail="Acidity level" tone="violet" />
@@ -356,7 +432,7 @@ function App() {
               </AreaChart>
             </ResponsiveContainer>
           ) : <EmptyChart status={status} />}
-          <div className="chart-footer"><span>DRY <b>0%</b></span><span>OPTIMAL RANGE <b>35–60%</b></span><span>SATURATED <b>100%</b></span></div>
+          <div className="chart-footer"><span>DRY <b>0%</b></span><span>OPTIMAL RANGE <b>{DRY_THRESHOLD_PCT}–{WET_THRESHOLD_PCT}%</b></span><span>SATURATED <b>100%</b></span></div>
         </article>
 
         <article className="panel chart-panel climate-panel">

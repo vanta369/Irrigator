@@ -503,7 +503,14 @@ void sendThingSpeak(const CycleReadings &readings, uint16_t pumpSeconds) {
       Serial.printf("ERROR: ThingSpeak request failed: %s\n",
                     http.errorToString(response).c_str());
     } else if (response == 200) {
-      Serial.println("ThingSpeak update accepted.");
+      const String entryId = http.getString();
+      if (entryId.toInt() > 0) {
+        Serial.printf("ThingSpeak update accepted as entry %s.\n",
+                      entryId.c_str());
+      } else {
+        Serial.println(
+            "ERROR: ThingSpeak did not accept the update (entry ID was 0).");
+      }
     } else {
       Serial.printf("ERROR: ThingSpeak returned HTTP %d.\n", response);
     }

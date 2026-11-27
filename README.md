@@ -82,6 +82,12 @@ setting `ENABLE_WIFI` to `true`, then fill in `WIFI_SSID`,
 `WIFI_PASSWORD`, and the channel's **Write API Key**. The ESP32 publishes once
 per sensor cycle and then returns to its normal deep-sleep schedule.
 
+The dashboard reports when the latest sensor sample is stale or incomplete,
+highlights low battery and moisture thresholds, and shows the age of the latest
+upload. The controller also checks ThingSpeak's returned entry ID so an HTTP
+success response with a rejected update is reported as an error in the serial
+log.
+
 ```sh
 cd web
 npm install
