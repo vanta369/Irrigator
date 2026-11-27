@@ -35,14 +35,21 @@ const DRY_THRESHOLD_PCT = 35;
 const WET_THRESHOLD_PCT = 60;
 const MIN_PUMP_BATTERY_V = 11.2;
 
-const EMPTY_SETTINGS = { channelId: "", readApiKey: "" };
+const EMPTY_SETTINGS = {
+  dataSource: "thingspeak",
+  channelId: "",
+  readApiKey: "",
+  deviceUrl: "",
+};
 
 function readSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
     return {
+      dataSource: saved.dataSource === "local" ? "local" : "thingspeak",
       channelId: typeof saved.channelId === "string" ? saved.channelId : "",
       readApiKey: typeof saved.readApiKey === "string" ? saved.readApiKey : "",
+      deviceUrl: typeof saved.deviceUrl === "string" ? saved.deviceUrl : "",
     };
   } catch {
     return EMPTY_SETTINGS;
@@ -90,7 +97,7 @@ function formatAge(value) {
   return `Updated ${hours} hr${hours === 1 ? "" : "s"} ago`;
 }
 
-function getSystemStatus(latest) {
+function getSystemStatus(latest, dataSource) {
   if (!latest) return null;
 
   const timestamp = Date.parse(latest.timestamp || "");
@@ -98,7 +105,7 @@ function getSystemStatus(latest) {
     return {
       tone: "warning",
       title: "Sensor data may be stale",
-      detail: "The latest ThingSpeak sample is over 30 minutes old or has no valid timestamp.",
+      detail: `The latest ${dataSource === "local" ? "device" : "ThingSpeak"} sample is over 30 minutes old or has no valid timestamp.`,
     };
   }
 
@@ -170,12 +177,19 @@ function ChartTooltip({ active, payload, label, unit }) {
 }
 
 function SettingsPanel({ settings, onSave, onClose }) {
+  const [dataSource, setDataSource] = useState(settings.dataSource);
   const [channelId, setChannelId] = useState(settings.channelId);
   const [readApiKey, setReadApiKey] = useState(settings.readApiKey);
+  const [deviceUrl, setDeviceUrl] = useState(settings.deviceUrl);
 
   function submit(event) {
     event.preventDefault();
-    onSave({ channelId: channelId.trim(), readApiKey: readApiKey.trim() });
+    onSave({
+      dataSource,
+      channelId: channelId.trim(),
+      readApiKey: readApiKey.trim(),
+      deviceUrl: deviceUrl.trim().replace(/\/+$/, ""),
+    });
   }
 
   return (
@@ -186,47 +200,80 @@ function SettingsPanel({ settings, onSave, onClose }) {
         <div className="settings-heading">
           <div>
             <span className="eyebrow">DATA SOURCE</span>
-            <h2 id="settings-title">Connect your channel</h2>
+            <h2 id="settings-title">Connect your system</h2>
           </div>
           <button className="icon-button" onClick={onClose} aria-label="Close settings">
             <X size={19} />
           </button>
         </div>
         <p className="settings-copy">
-          Add the ThingSpeak channel used by your ESP32. A public channel needs
-          no read key; for a private channel, use its read API key.
+          Choose cloud reporting through ThingSpeak or connect directly to the
+          ESP32 on your Wi-Fi network.
         </p>
         <form onSubmit={submit}>
-          <label htmlFor="channel-id">ThingSpeak channel ID</label>
-          <input
-            id="channel-id"
-            autoFocus
-            required
-            inputMode="numeric"
-            value={channelId}
-            onChange={(event) => setChannelId(event.target.value)}
-            placeholder="e.g. 1234567"
-          />
-          <label htmlFor="read-key">Read API key <span className="optional">(optional for public channels)</span></label>
-          <input
-            id="read-key"
-            value={readApiKey}
-            onChange={(event) => setReadApiKey(event.target.value)}
-            placeholder="ThingSpeak read key"
-            autoComplete="off"
-          />
+          <label htmlFor="data-source">Connection method</label>
+          <select
+            id="data-source"
+            className="settings-select"
+            value={dataSource}
+            onChange={(event) => setDataSource(event.target.value)}
+          >
+            <option value="thingspeak">ThingSpeak cloud</option>
+            <option value="local">Direct Wi-Fi (same network)</option>
+          </select>
+          {dataSource === "local" ? (
+            <>
+              <label htmlFor="device-url">ESP32 address</label>
+              <input
+                id="device-url"
+                autoFocus
+                type="url"
+                pattern="https?://.+"
+                title="Enter an HTTP or HTTPS address for the ESP32"
+                required
+                value={deviceUrl}
+                onChange={(event) => setDeviceUrl(event.target.value)}
+                placeholder="http://192.168.1.50"
+              />
+            </>
+          ) : (
+            <>
+              <label htmlFor="channel-id">ThingSpeak channel ID</label>
+              <input
+                id="channel-id"
+                autoFocus
+                required
+                inputMode="numeric"
+                value={channelId}
+                onChange={(event) => setChannelId(event.target.value)}
+                placeholder="e.g. 1234567"
+              />
+              <label htmlFor="read-key">Read API key <span className="optional">(optional for public channels)</span></label>
+              <input
+                id="read-key"
+                value={readApiKey}
+                onChange={(event) => setReadApiKey(event.target.value)}
+                placeholder="ThingSpeak read key"
+                autoComplete="off"
+              />
+            </>
+          )}
           <div className="settings-note">
             <AlertCircle size={16} />
-            <span>The read key is saved in this browser only. Don’t use a write key here.</span>
+            <span>{dataSource === "local"
+              ? "Direct Wi-Fi requires the ESP32 and this browser to share a network. Use an HTTP dashboard address; HTTPS pages may block the device connection."
+              : "The read key is saved in this browser only. Don’t use a write key here."}</span>
           </div>
           <div className="settings-actions">
             <button type="button" className="button button-secondary" onClick={onClose}>Cancel</button>
             <button type="submit" className="button button-primary"><Check size={16} /> Save & connect</button>
           </div>
         </form>
-        <a className="help-link" href="https://thingspeak.com/" target="_blank" rel="noreferrer">
-          Open ThingSpeak <ExternalLink size={13} />
-        </a>
+        {dataSource === "thingspeak" && (
+          <a className="help-link" href="https://thingspeak.com/" target="_blank" rel="noreferrer">
+            Open ThingSpeak <ExternalLink size={13} />
+          </a>
+        )}
       </section>
     </div>
   );
@@ -244,7 +291,8 @@ function App() {
   const [refreshIndex, setRefreshIndex] = useState(0);
 
   const refresh = useCallback(async (signal) => {
-    if (!settings.channelId) {
+    const isLocal = settings.dataSource === "local";
+    if (isLocal ? !settings.deviceUrl : !settings.channelId) {
       setFeeds([]);
       setStatus("unconfigured");
       return;
@@ -252,20 +300,26 @@ function App() {
 
     setStatus((current) => current === "ready" ? "refreshing" : "loading");
     setError("");
-    const url = new URL(
-      `https://api.thingspeak.com/channels/${encodeURIComponent(settings.channelId)}/feeds.json`,
-    );
-    url.searchParams.set("results", "100");
-    if (settings.readApiKey) url.searchParams.set("api_key", settings.readApiKey);
+    const url = isLocal
+      ? `${settings.deviceUrl}/api/feeds.json`
+      : new URL(
+        `https://api.thingspeak.com/channels/${encodeURIComponent(settings.channelId)}/feeds.json`,
+      );
+    if (!isLocal) {
+      url.searchParams.set("results", "100");
+      if (settings.readApiKey) url.searchParams.set("api_key", settings.readApiKey);
+    }
 
     try {
       const response = await fetch(url, { signal });
       if (!response.ok) {
-        throw new Error(`ThingSpeak returned HTTP ${response.status}. Check the channel ID and read key.`);
+        throw new Error(isLocal
+          ? `The ESP32 returned HTTP ${response.status}. Check its address and Wi-Fi connection.`
+          : `ThingSpeak returned HTTP ${response.status}. Check the channel ID and read key.`);
       }
       const body = await response.json();
       if (!Array.isArray(body.feeds)) {
-        throw new Error(body?.status || "ThingSpeak returned an unexpected response.");
+        throw new Error(body?.status || `${isLocal ? "The ESP32" : "ThingSpeak"} returned an unexpected response.`);
       }
       const nextFeeds = body.feeds.map(mapFeed);
       setFeeds(nextFeeds);
@@ -275,7 +329,7 @@ function App() {
       setStatus("ready");
     } catch (requestError) {
       if (requestError.name === "AbortError") return;
-      setError(requestError.message || "Could not reach ThingSpeak.");
+      setError(requestError.message || `Could not reach ${isLocal ? "the ESP32" : "ThingSpeak"}.`);
       setStatus("error");
     }
   }, [settings]);
@@ -297,7 +351,7 @@ function App() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(nextSettings));
     } catch {
-      setError("Browser storage is unavailable. The channel will work until this tab is closed.");
+      setError("Browser storage is unavailable. This connection will work until this tab is closed.");
     }
     setShowSettings(false);
     setRefreshIndex((index) => index + 1);
@@ -315,7 +369,7 @@ function App() {
     (total, feed) => total + (feed.pumpSeconds || 0), 0,
   );
   const isConnected = status === "ready" || status === "refreshing";
-  const systemStatus = getSystemStatus(latest);
+  const systemStatus = getSystemStatus(latest, settings.dataSource);
 
   return (
     <main className="app-shell">
@@ -327,7 +381,7 @@ function App() {
         <div className="topbar-right">
           <div className={`connection-pill ${isConnected ? "connected" : ""}`}>
             <span className="connection-dot" />
-            {status === "loading" ? "Connecting" : isConnected ? "ThingSpeak connected" : status === "error" ? "Connection issue" : "Not connected"}
+            {status === "loading" ? "Connecting" : isConnected ? `${settings.dataSource === "local" ? "ESP32" : "ThingSpeak"} connected` : status === "error" ? "Connection issue" : "Not connected"}
           </div>
           <button className="icon-button refresh-button" onClick={() => setRefreshIndex((index) => index + 1)} aria-label="Refresh readings">
             <RefreshCw size={17} className={status === "loading" || status === "refreshing" ? "spinning" : ""} />
@@ -356,8 +410,8 @@ function App() {
         <section className="notice-card">
           <div className="notice-icon"><Wifi size={20} /></div>
           <div>
-            <strong>Connect your ThingSpeak channel</strong>
-            <p>Add the channel ID that your ESP32 sends its readings to.</p>
+            <strong>Connect a data source</strong>
+            <p>Choose ThingSpeak or enter the Wi-Fi address of your ESP32.</p>
           </div>
           <button className="button button-primary" onClick={() => setShowSettings(true)}>Set up channel <ExternalLink size={15} /></button>
         </section>
@@ -484,12 +538,12 @@ function App() {
             <span className="pump-icon"><Droplets size={18} /></span>
           </div>
           <div className="pump-total">{formatNumber(recentPumpSeconds, 0)}<span>sec</span></div>
-          <p className="pump-description">Pump runtime recorded in the latest {feeds.length} ThingSpeak entries.</p>
+          <p className="pump-description">Pump runtime recorded in the latest {feeds.length} {settings.dataSource === "local" ? "device reading" : "ThingSpeak entries"}.</p>
           <div className="pump-latest">
             <span>Most recent cycle</span>
             <strong>{pumpSeconds == null ? "—" : `${formatNumber(pumpSeconds, 0)} sec`}</strong>
           </div>
-          <p className="pump-footnote">ThingSpeak stores the last 100 readings for this view.</p>
+          <p className="pump-footnote">{settings.dataSource === "local" ? "Direct Wi-Fi displays the latest reading from the ESP32." : "ThingSpeak stores the last 100 readings for this view."}</p>
         </article>
       </section>
 
@@ -515,7 +569,7 @@ function App() {
               ))}
               {!feeds.length && (
                 <tr><td className="table-empty" colSpan="7">
-                  {status === "loading" ? "Connecting to ThingSpeak…" : "No readings yet. Configure a channel to get started."}
+                  {status === "loading" ? "Connecting to data source…" : "No readings yet. Configure a data source to get started."}
                 </td></tr>
               )}
             </tbody>
@@ -525,7 +579,7 @@ function App() {
 
       <footer className="footer">
         <span><span className="footer-mark"><Leaf size={14} /></span> IRRIGATOR MONITORING</span>
-        <span>Sensor updates every 30 seconds <span className="footer-divider">·</span> Data via ThingSpeak</span>
+        <span>Sensor updates every 30 seconds <span className="footer-divider">·</span> Data via {settings.dataSource === "local" ? "direct Wi-Fi" : "ThingSpeak"}</span>
       </footer>
       {showSettings && <SettingsPanel settings={settings} onSave={saveSettings} onClose={() => setShowSettings(false)} />}
     </main>

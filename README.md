@@ -6,7 +6,8 @@ controller and a separate AI-Thinker ESP32-CAM.
 ## Project files
 
 - [Main controller sketch](firmware/main/main.ino) — sensor sampling, RTC,
-  OLED, SD logging, pump safety, camera trigger, optional ThingSpeak, and sleep.
+  OLED, SD logging, pump safety, camera trigger, optional ThingSpeak or local
+  Wi-Fi API, and sleep.
 - [Camera sketch](firmware/camera/camera.ino) — wake on GPIO13, capture one
   image, save it to the camera board's SD card, then sleep.
 - [Calibration sketch](firmware/calibration/calibration.ino) — prints averaged
@@ -30,8 +31,8 @@ Install these through Arduino Library Manager:
 - **Adafruit GFX Library**
 - **Adafruit SSD1306**
 
-`Wire`, `SPI`, `SD`, `WiFi`, `HTTPClient`, `esp_camera`, `SD_MMC`, and
-`Preferences` are provided by the ESP32 Arduino core.
+`Wire`, `SPI`, `SD`, `WiFi`, `HTTPClient`, `WebServer`, `esp_camera`,
+`SD_MMC`, and `Preferences` are provided by the ESP32 Arduino core.
 
 ## Wiring and calibration notes
 
@@ -51,7 +52,8 @@ Install these through Arduino Library Manager:
 - Camera photos are stored on the camera board's microSD card; cycle data is
   stored on the main board's microSD card.
 - Change `GROUP_NAME` and calibration constants near the top of
-  `main.ino`. `DEMO_MODE` and `ENABLE_WIFI` default to `false`.
+  `main.ino`. `DEMO_MODE`, `ENABLE_WIFI`, and `ENABLE_LOCAL_API` default to
+  `false`.
 
 ## Plotting the data
 
@@ -73,14 +75,43 @@ The script writes `moisture.png`, `daily_water_used.png`, `ph.png`,
 to the current directory by default. Use `--output-dir results` to choose
 another output folder.
 
-## React dashboard
+## React dashboard and Wi-Fi connection
 
-The React app reads the ESP32's ThingSpeak channel directly. The firmware
-uploads soil moisture, pH, temperature, humidity, battery voltage, and pump
-seconds as channel fields 1–6. Enable Wi-Fi in `firmware/main/main.ino` by
-setting `ENABLE_WIFI` to `true`, then fill in `WIFI_SSID`,
-`WIFI_PASSWORD`, and the channel's **Write API Key**. The ESP32 publishes once
-per sensor cycle and then returns to its normal deep-sleep schedule.
+The React app can read either a ThingSpeak channel or the ESP32 directly over
+your local Wi-Fi network. Both sources provide soil moisture, pH, temperature,
+humidity, battery voltage, and pump seconds.
+
+### Direct local Wi-Fi
+
+In `firmware/main/main.ino`, set `ENABLE_LOCAL_API` to `true`, fill in
+`WIFI_SSID` and `WIFI_PASSWORD`, and flash the main controller. The controller
+connects to that router and prints its IP address and API URL in the serial
+monitor. The read-only JSON endpoint is `http://<device-ip>/api/feeds.json`.
+The dashboard fetches it every 30 seconds; the endpoint returns the latest
+sensor cycle.
+
+With `ENABLE_LOCAL_API` enabled, the controller stays awake and connected to
+Wi-Fi, taking a new sensor reading every `SLEEP_MINUTES` interval. This uses
+substantially more power than the normal deep-sleep schedule, so use it only
+when the power supply can support continuous Wi-Fi operation. The local API
+does not provide pump controls.
+
+Choose **Data source → Direct Wi-Fi** in the dashboard and enter the device
+address, such as `http://192.168.1.50`. The browser and ESP32 must be on the
+same network. When using the Vite development server, serve it over HTTP on
+the local network (for example, `npm run dev -- --host 0.0.0.0`) and open that
+HTTP address from the browser. Browsers block an HTTP device API when the
+dashboard itself is loaded over HTTPS; use a local HTTP dashboard or configure
+an HTTPS reverse proxy for the device.
+
+### ThingSpeak cloud
+
+To keep the low-power deep-sleep schedule and view readings remotely, use
+ThingSpeak. Set `ENABLE_WIFI` to `true`, fill in `WIFI_SSID`,
+`WIFI_PASSWORD`, and the channel's **Write API Key**. The ESP32 uploads once
+per sensor cycle and returns to sleep. In the dashboard choose **ThingSpeak
+cloud**, enter the channel ID, and optionally its read API key. The key is
+saved in that browser only. Do not enter a write key in the dashboard.
 
 The dashboard reports when the latest sensor sample is stale or incomplete,
 highlights low battery and moisture thresholds, and shows the age of the latest
@@ -88,17 +119,28 @@ upload. The controller also checks ThingSpeak's returned entry ID so an HTTP
 success response with a rejected update is reported as an error in the serial
 log.
 
+### Recommendations
+
+- For the solar-powered setup, prefer ThingSpeak and deep sleep. Enable the
+  local API only when the power system can support the ESP32 staying awake and
+  connected to Wi-Fi.
+- Reserve a DHCP address for the ESP32 in your router so the dashboard's
+  device address does not change.
+- Keep the unauthenticated, read-only local API on a trusted network. Do not
+  forward its port to the internet; use a secured HTTPS reverse proxy if
+  remote access is needed.
+- Keep Wi-Fi passwords and ThingSpeak write keys out of Git. Add credentials
+  only to your local firmware copy before flashing.
+
 ```sh
 cd web
 npm install
 npm run dev
 ```
 
-Open the URL printed by Vite. Choose **Data source**, enter the ThingSpeak
-channel ID, and, for a private channel, its **Read API Key**. Public channels
-do not need a read key. The dashboard keeps these settings in that browser and
-polls ThingSpeak every 30 seconds; new sensor data appears after the next
-firmware upload.
+Open the URL printed by Vite. The dashboard keeps the selected source and
+settings in that browser. ThingSpeak is polled every 30 seconds; new cloud
+data appears after the next firmware upload.
 
 Build the static site for deployment with `npm run build`; the output is in
 `web/dist`.

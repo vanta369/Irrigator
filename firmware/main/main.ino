@@ -34,9 +34,20 @@
 #define ENABLE_WIFI false
 #endif
 
-#if ENABLE_WIFI
+#ifndef ENABLE_LOCAL_API
+#define ENABLE_LOCAL_API false
+#endif
+
+#if ENABLE_WIFI || ENABLE_LOCAL_API
 #include <WiFi.h>
+#endif
+
+#if ENABLE_WIFI
 #include <HTTPClient.h>
+#endif
+
+#if ENABLE_LOCAL_API
+#include <WebServer.h>
 #endif
 
 // --------------------------- User settings ---------------------------
@@ -56,7 +67,8 @@ const float PH7_MV = 1500.0f;            // ADC-pin voltage in pH 7 solution.
 const float PH4_MV = 2000.0f;            // ADC-pin voltage in pH 4 solution.
 const float BATTERY_DIVIDER_RATIO = 5.5455f; // (100k + 22k) / 22k.
 
-// Wi-Fi and ThingSpeak are unused unless ENABLE_WIFI is true.
+// Wi-Fi is unused unless ENABLE_WIFI or ENABLE_LOCAL_API is true.
+// Direct API mode keeps the controller awake to serve the dashboard.
 const char WIFI_SSID[] = "";
 const char WIFI_PASSWORD[] = "";
 const char THINGSPEAK_WRITE_KEY[] = "";
@@ -122,6 +134,18 @@ volatile bool demoPhotoRequested = false;
 uint32_t lastDemoPumpMs = 0;
 uint32_t lastButtonPhotoMs = 0;
 String pendingDemoNote;
+
+#if ENABLE_LOCAL_API
+const uint32_t LOCAL_CYCLE_INTERVAL_MS =
+    static_cast<uint32_t>(SLEEP_MINUTES) * 60UL * 1000UL;
+WebServer localApiServer(80);
+CycleReadings latestReadings = {};
+DateTime latestReadingTime(2000, 1, 1, 0, 0, 0);
+bool latestReadingHasTime = false;
+uint16_t latestPumpSeconds = 0;
+uint32_t latestEntryId = 0;
+uint32_t lastLocalCycleMs = 0;
+#endif
 
 void IRAM_ATTR onDemoButtonPress() {
   demoPhotoRequested = true;
@@ -464,6 +488,112 @@ void maybeTakeScheduledPhoto(const DateTime &now, bool haveTime,
   addNote(notes, "PHOTO" + String(photoNumber));
 }
 
+#if ENABLE_LOCAL_API
+void appendJsonString(String &json, const String &value) {
+  json += '"';
+  for (size_t index = 0; index < value.length(); ++index) {
+    const char character = value[index];
+    if (character == '"' || character == '\\') {
+      json += '\\';
+      json += character;
+    } else if (static_cast<uint8_t>(character) < 0x20) {
+      char escaped[7];
+      snprintf(escaped, sizeof(escaped), "\\u%04x",
+               static_cast<unsigned>(static_cast<uint8_t>(character)));
+      json += escaped;
+    } else {
+      json += character;
+    }
+  }
+  json += '"';
+}
+
+void appendJsonField(String &json, bool valid, float value,
+                     uint8_t decimals) {
+  if (valid && isfinite(value)) {
+    appendJsonString(json, String(value, decimals));
+  } else {
+    json += "null";
+  }
+}
+
+void addCorsHeaders() {
+  localApiServer.sendHeader("Access-Control-Allow-Origin", "*");
+  localApiServer.sendHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  localApiServer.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  localApiServer.sendHeader("Cache-Control", "no-store");
+}
+
+void handleLocalFeeds() {
+  String json;
+  json.reserve(512);
+  json = "{\"channel\":{\"name\":";
+  appendJsonString(json, String(GROUP_NAME));
+  json += ",\"description\":\"Direct Wi-Fi connection to ESP32\"},\"feeds\":[{";
+  json += "\"entry_id\":";
+  json += String(latestEntryId);
+  json += ",\"created_at\":";
+  String timestamp = timestampFor(latestReadingTime, latestReadingHasTime);
+  timestamp.replace(' ', 'T');
+  appendJsonString(json, timestamp);
+  json += ",\"field1\":";
+  appendJsonField(json, latestReadings.moistureValid,
+                  latestReadings.moisturePct, 1);
+  json += ",\"field2\":";
+  appendJsonField(json, latestReadings.phValid, latestReadings.ph, 2);
+  json += ",\"field3\":";
+  appendJsonField(json, latestReadings.climateValid,
+                  latestReadings.airTempC, 1);
+  json += ",\"field4\":";
+  appendJsonField(json, latestReadings.climateValid,
+                  latestReadings.humidityPct, 1);
+  json += ",\"field5\":";
+  appendJsonField(json, latestReadings.batteryValid,
+                  latestReadings.batteryV, 2);
+  json += ",\"field6\":";
+  json += String(latestPumpSeconds);
+  json += "}]}";
+
+  addCorsHeaders();
+  localApiServer.send(200, "application/json", json);
+}
+
+void startLocalApi() {
+  if (strlen(WIFI_SSID) == 0) {
+    Serial.println("ERROR: Local Wi-Fi API is enabled but WIFI_SSID is empty.");
+  } else {
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    const uint32_t start = millis();
+    while (WiFi.status() != WL_CONNECTED &&
+           millis() - start < 15000UL) {
+      delay(250);
+    }
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.print("Local Wi-Fi connected. Device address: http://");
+      Serial.println(WiFi.localIP());
+      Serial.printf("Read-only API: http://%s/api/feeds.json\n",
+                    WiFi.localIP().toString().c_str());
+    } else {
+      Serial.println("ERROR: Local Wi-Fi connection timed out.");
+    }
+  }
+
+  localApiServer.on("/api/feeds.json", HTTP_GET, handleLocalFeeds);
+  localApiServer.on("/api/feeds.json", HTTP_OPTIONS, []() {
+    addCorsHeaders();
+    localApiServer.send(204, "text/plain", "");
+  });
+  localApiServer.onNotFound([]() {
+    addCorsHeaders();
+    localApiServer.send(404, "application/json", "{\"error\":\"Not found\"}");
+  });
+  localApiServer.begin();
+  Serial.println("Local read-only HTTP API started on port 80.");
+}
+#endif
+
 void sendThingSpeak(const CycleReadings &readings, uint16_t pumpSeconds) {
 #if ENABLE_WIFI
   if (strlen(THINGSPEAK_WRITE_KEY) == 0 ||
@@ -471,17 +601,21 @@ void sendThingSpeak(const CycleReadings &readings, uint16_t pumpSeconds) {
     Serial.println("ERROR: Wi-Fi is enabled but credentials/API key are empty.");
     return;
   }
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  const uint32_t start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 10000UL) {
-    delay(250);
-  }
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("ERROR: Wi-Fi connection timed out.");
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
-    return;
+  const bool disconnectAfterUpload =
+      !ENABLE_LOCAL_API && WiFi.status() != WL_CONNECTED;
+  if (disconnectAfterUpload) {
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    const uint32_t start = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - start < 10000UL) {
+      delay(250);
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("ERROR: Wi-Fi connection timed out.");
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+      return;
+    }
   }
 
   String url = "http://api.thingspeak.com/update?api_key=";
@@ -518,8 +652,10 @@ void sendThingSpeak(const CycleReadings &readings, uint16_t pumpSeconds) {
   } else {
     Serial.println("ERROR: Could not start ThingSpeak HTTP request.");
   }
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_OFF);
+  if (disconnectAfterUpload) {
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+  }
 #else
   (void)readings;
   (void)pumpSeconds;
@@ -543,6 +679,13 @@ void runCycle(bool demoPulseAllowed) {
 
   const uint16_t pumpSeconds =
       decideAndWater(readings, notes, demoPulseAllowed);
+#if ENABLE_LOCAL_API
+  latestReadings = readings;
+  latestReadingTime = now;
+  latestReadingHasTime = haveTime;
+  latestPumpSeconds = pumpSeconds;
+  ++latestEntryId;
+#endif
   if (!DEMO_MODE) {
     maybeTakeScheduledPhoto(now, haveTime, notes);
   }
@@ -623,13 +766,31 @@ void enterDeepSleep() {
 
 void setup() {
   initializeHardware();
+#if ENABLE_LOCAL_API
+  startLocalApi();
+#endif
   if (!DEMO_MODE) {
     runCycle(true);
+#if ENABLE_LOCAL_API
+    lastLocalCycleMs = millis();
+#else
     enterDeepSleep();
+#endif
   }
 }
 
 void loop() {
+#if ENABLE_LOCAL_API
+  localApiServer.handleClient();
+  if (!DEMO_MODE) {
+    if (millis() - lastLocalCycleMs >= LOCAL_CYCLE_INTERVAL_MS) {
+      runCycle(true);
+      lastLocalCycleMs = millis();
+    }
+    delay(2);
+    return;
+  }
+#endif
   if (!DEMO_MODE) {
     return;
   }
@@ -640,6 +801,9 @@ void loop() {
   runCycle(cooldownElapsed);
 
   while (millis() - cycleStart < DEMO_CYCLE_MS) {
+#if ENABLE_LOCAL_API
+    localApiServer.handleClient();
+#endif
     handleDemoButton();
     delay(20);
   }

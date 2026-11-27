@@ -149,8 +149,8 @@ tbody tr:hover { background: #19251d; }
 .settings-panel form { display: flex; flex-direction: column; }
 .settings-panel label { margin: 0 0 7px; color: #bdc9bf; font-size: 11px; font-weight: 600; }
 .settings-panel label:not(:first-child) { margin-top: 15px; }
-.settings-panel input { height: 41px; padding: 0 11px; border: 1px solid #35443a; border-radius: 7px; outline: none; background: #101914; color: #e5eee6; font-size: 12px; }
-.settings-panel input:focus { border-color: #8ecb9b; box-shadow: 0 0 0 2px #8ecb9b22; }
+.settings-panel input, .settings-panel select { height: 41px; padding: 0 11px; border: 1px solid #35443a; border-radius: 7px; outline: none; background: #101914; color: #e5eee6; font-size: 12px; }
+.settings-panel input:focus, .settings-panel select:focus { border-color: #8ecb9b; box-shadow: 0 0 0 2px #8ecb9b22; }
 .settings-panel input::placeholder { color: #637067; }
 .optional { color: #819087; font-weight: 400; }
 .settings-note { display: flex; align-items: start; gap: 8px; margin: 15px 0 19px; color: #a3ad9f; font-size: 10px; line-height: 1.5; }
